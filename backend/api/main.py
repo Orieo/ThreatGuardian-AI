@@ -15,10 +15,11 @@ import asyncio
 import json
 
 from backend.core.config import get_settings, initialize_directories
-from backend.core.database import get_db, init_db, check_db_connection
+from backend.core.database import get_db, init_db, check_db_connection, SessionLocal
 from backend.services.ai.anomaly_detector import AnomalyDetector
 from backend.services.response.response_engine import ResponseEngine
 from backend.services.intelligence.intel_aggregator import ThreatIntelligenceAggregator
+from backend.services.monitoring.process_monitor import ProcessMonitor
 
 # Setup logging
 logging.basicConfig(
@@ -52,6 +53,8 @@ app.add_middleware(
 anomaly_detector = None
 response_engine = None
 intel_aggregator = None
+process_monitor = None
+scan_task = None
 
 # In-memory pending actions (in production, use database)
 pending_actions = {}
@@ -134,7 +137,7 @@ manager = ConnectionManager()
 @app.on_event("startup")
 async def startup_event():
     """Initialize application on startup"""
-    global anomaly_detector, response_engine, intel_aggregator
+    global anomaly_detector, response_engine, intel_aggregator, process_monitor, scan_task
     
     logger.info(f"🚀 Starting {settings.APP_NAME} v{settings.APP_VERSION}")
     logger.info(f"🛡️  SAFE MODE: Auto-terminate is DISABLED by default")
@@ -171,6 +174,15 @@ async def startup_event():
     })
     logger.info("✓ Threat intelligence aggregator initialized")
     
+    # Initialize process monitor
+    db_session = SessionLocal()
+    process_monitor = ProcessMonitor(db_session, anomaly_detector)
+    logger.info("✓ Process monitor initialized")
+    
+    # Start background scanning
+    scan_task = asyncio.create_task(process_monitor.continuous_scan(interval=settings.SCAN_INTERVAL_SECONDS))
+    logger.info(f"✓ Background scanning started (interval: {settings.SCAN_INTERVAL_SECONDS}s)")
+    
     logger.info("✅ Application startup complete!")
     logger.info("⚠️  Remember: You must approve all response actions!")
 
@@ -178,7 +190,21 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """Cleanup on shutdown"""
+    global process_monitor, scan_task
+    
     logger.info("Shutting down application...")
+    
+    # Stop process monitoring
+    if process_monitor:
+        process_monitor.stop()
+    
+    # Cancel scan task
+    if scan_task:
+        scan_task.cancel()
+        try:
+            await scan_task
+        except asyncio.CancelledError:
+            pass
 
 
 @app.get("/")
@@ -435,19 +461,49 @@ async def get_dashboard_summary(db: Session = Depends(get_db)):
 @app.get("/api/v1/processes")
 async def get_processes(
     suspicious_only: bool = False,
-    limit: int = 100,
+    limit: int = 500,
     db: Session = Depends(get_db)
 ):
     """Get list of monitored processes with threat information"""
     from backend.models.threat import Process
     
     try:
+        # If requesting all processes, do a live scan
+        if not suspicious_only:
+            if process_monitor:
+                live_processes = process_monitor.scan_processes()
+                
+                # Return live process data
+                return {
+                    "count": len(live_processes),
+                    "safe_mode": not settings.AUTO_KILL_PROCESSES,
+                    "processes": [
+                        {
+                            "id": i,
+                            "pid": p['pid'],
+                            "name": p['name'],
+                            "path": p.get('path'),
+                            "hash_sha256": p.get('hash_sha256'),
+                            "is_suspicious": p.get('is_suspicious', False),
+                            "threat_score": p.get('threat_score', 0),
+                            "threat_level": None,
+                            "detection_reason": None,
+                            "cpu_percent": p.get('cpu_percent', 0.0),
+                            "memory_mb": round(p.get('memory_mb', 0.0), 2),
+                            "detected_at": None,
+                            "actions_available": ["kill", "suspend", "whitelist"]
+                        }
+                        for i, p in enumerate(live_processes[:limit])
+                    ]
+                }
+        
+        # For suspicious only, query database
         query = db.query(Process)
         
         if suspicious_only:
             query = query.filter(Process.is_suspicious == True)
         
-        processes = query.order_by(Process.detected_at.desc()).limit(limit).all()
+        processes = query.order_by(Process.threat_score.desc(), Process.detected_at.desc()).limit(limit).all()
         
         return {
             "count": len(processes),

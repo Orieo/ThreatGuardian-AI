@@ -332,10 +332,73 @@
             background: rgba(148, 163, 184, 0.3);
         }
 
-        .empty-state {
-            text-align: center;
-            padding: 3rem;
-            color: #64748b;
+        .process-item {
+            background: rgba(15, 23, 42, 0.4);
+            border: 1px solid rgba(148, 163, 184, 0.1);
+            border-radius: 0.75rem;
+            padding: 1rem;
+            margin-bottom: 0.75rem;
+            transition: all 0.2s;
+        }
+
+        .process-item:hover {
+            border-color: rgba(148, 163, 184, 0.3);
+            transform: translateY(-1px);
+        }
+
+        .process-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.5rem;
+        }
+
+        .process-name {
+            font-weight: 600;
+            font-size: 1rem;
+            color: #e2e8f0;
+        }
+
+        .process-safe {
+            padding: 0.25rem 0.5rem;
+            border-radius: 0.25rem;
+            font-weight: 600;
+            font-size: 0.75rem;
+            background: rgba(34, 197, 94, 0.2);
+            color: #22c55e;
+            border: 1px solid rgba(34, 197, 94, 0.3);
+        }
+
+        .process-details {
+            color: #94a3b8;
+            font-size: 0.75rem;
+        }
+
+        .process-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 0.75rem;
+            max-height: 600px;
+            overflow-y: auto;
+            padding-right: 0.5rem;
+        }
+
+        .process-grid::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        .process-grid::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.4);
+            border-radius: 4px;
+        }
+
+        .process-grid::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.3);
+            border-radius: 4px;
+        }
+
+        .process-grid::-webkit-scrollbar-thumb:hover {
+            background: rgba(148, 163, 184, 0.5);
         }
 
         .empty-icon {
@@ -462,8 +525,13 @@
         <!-- Threats Section -->
         <div class="threats-section">
             <div class="section-header">
-                <div class="section-title">⚠️ Detected Threats</div>
-                <button class="refresh-btn" onclick="loadThreats()">🔄 Refresh</button>
+                <div class="section-title" id="sectionTitle">⚠️ Detected Threats</div>
+                <div style="display: flex; gap: 1rem;">
+                    <button class="refresh-btn" id="viewToggle" onclick="toggleView()" style="background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.3); color: #22c55e;">
+                        📋 View All Processes
+                    </button>
+                    <button class="refresh-btn" onclick="loadThreats()">🔄 Refresh</button>
+                </div>
             </div>
             <div id="threatsList">
                 <div class="empty-state">
@@ -490,6 +558,7 @@
         const API_BASE = 'http://localhost:8000/api/v1';
         let currentSettings = {};
         let pendingAction = null;
+        let showAllProcesses = false;
 
         // Load dashboard data
         async function loadDashboard() {
@@ -497,10 +566,10 @@
                 const response = await fetch(`${API_BASE}/dashboard/summary`);
                 const data = await response.json();
                 
-                document.getElementById('totalProcesses').textContent = data.processes.total;
-                document.getElementById('suspiciousProcesses').textContent = data.processes.suspicious;
-                document.getElementById('activeAlerts').textContent = data.alerts.active;
-                document.getElementById('totalIOCs').textContent = data.iocs.total;
+                document.getElementById('totalProcesses').textContent = data.processes.total || 0;
+                document.getElementById('suspiciousProcesses').textContent = data.processes.suspicious || 0;
+                document.getElementById('activeAlerts').textContent = data.alerts.active || 0;
+                document.getElementById('totalIOCs').textContent = data.iocs.total || 0;
                 
                 // Update safe mode badge
                 if (data.safe_mode) {
@@ -558,6 +627,109 @@
             }
         }
 
+        // Toggle between threats and all processes view
+        function toggleView() {
+            showAllProcesses = !showAllProcesses;
+            const viewToggle = document.getElementById('viewToggle');
+            const sectionTitle = document.getElementById('sectionTitle');
+            
+            if (showAllProcesses) {
+                viewToggle.textContent = '⚠️ View Threats Only';
+                viewToggle.style.background = 'rgba(239, 68, 68, 0.2)';
+                viewToggle.style.borderColor = 'rgba(239, 68, 68, 0.3)';
+                viewToggle.style.color = '#ef4444';
+                sectionTitle.textContent = '📋 All Running Processes';
+                loadAllProcesses();
+            } else {
+                viewToggle.textContent = '📋 View All Processes';
+                viewToggle.style.background = 'rgba(34, 197, 94, 0.2)';
+                viewToggle.style.borderColor = 'rgba(34, 197, 94, 0.3)';
+                viewToggle.style.color = '#22c55e';
+                sectionTitle.textContent = '⚠️ Detected Threats';
+                loadThreats();
+            }
+        }
+
+        // Load all processes
+        async function loadAllProcesses() {
+            try {
+                const response = await fetch(`${API_BASE}/processes?suspicious_only=false&limit=500`);
+                const data = await response.json();
+                
+                const threatsList = document.getElementById('threatsList');
+                
+                if (data.count === 0) {
+                    threatsList.innerHTML = `
+                        <div class="empty-state">
+                            <div class="empty-icon">❌</div>
+                            <div>No processes found</div>
+                        </div>
+                    `;
+                    return;
+                }
+                
+                // Group processes by safety
+                const suspicious = data.processes.filter(p => p.is_suspicious);
+                const safe = data.processes.filter(p => !p.is_suspicious);
+                
+                let html = `
+                    <div style="margin-bottom: 1rem; color: #94a3b8; font-size: 0.875rem;">
+                        Showing ${data.count} processes: 
+                        <span style="color: #ef4444; font-weight: 600;">${suspicious.length} suspicious</span>, 
+                        <span style="color: #22c55e; font-weight: 600;">${safe.length} safe</span>
+                    </div>
+                    <div class="process-grid">
+                `;
+                
+                // Show suspicious first
+                suspicious.forEach(p => {
+                    html += `
+                        <div class="process-item" style="border-color: rgba(239, 68, 68, 0.3);">
+                            <div class="process-header">
+                                <div class="process-name" style="color: #ef4444;">🚨 ${p.name}</div>
+                                <div class="threat-score ${p.threat_score >= 90 ? 'score-critical' : 'score-high'}">
+                                    ${p.threat_score}
+                                </div>
+                            </div>
+                            <div class="process-details">
+                                PID: ${p.pid} | CPU: ${p.cpu_percent?.toFixed(1) || 0}% | Memory: ${p.memory_mb?.toFixed(0) || 0}MB
+                            </div>
+                            <div class="threat-reason" style="margin-top: 0.5rem;">
+                                ${p.detection_reason || 'Suspicious behavior detected'}
+                            </div>
+                        </div>
+                    `;
+                });
+                
+                // Show safe processes
+                safe.forEach(p => {
+                    html += `
+                        <div class="process-item">
+                            <div class="process-header">
+                                <div class="process-name">${p.name}</div>
+                                <div class="process-safe">Safe</div>
+                            </div>
+                            <div class="process-details">
+                                PID: ${p.pid} | CPU: ${p.cpu_percent?.toFixed(1) || 0}% | Memory: ${p.memory_mb?.toFixed(0) || 0}MB
+                            </div>
+                        </div>
+                    `;
+                });
+                
+                html += '</div>';
+                threatsList.innerHTML = html;
+                
+            } catch (error) {
+                console.error('Error loading all processes:', error);
+                document.getElementById('threatsList').innerHTML = `
+                    <div class="empty-state">
+                        <div class="empty-icon">❌</div>
+                        <div>Error loading processes</div>
+                    </div>
+                `;
+            }
+        }
+
         // Load threats
         async function loadThreats() {
             try {
@@ -571,6 +743,9 @@
                         <div class="empty-state">
                             <div class="empty-icon">✅</div>
                             <div>No threats detected</div>
+                            <div style="margin-top: 1rem; font-size: 0.875rem;">
+                                <button class="btn btn-secondary" onclick="toggleView()">View all processes</button>
+                            </div>
                         </div>
                     `;
                     return;
@@ -585,7 +760,7 @@
                             </div>
                         </div>
                         <div class="threat-details">
-                            PID: ${p.pid} | CPU: ${p.cpu_percent}% | Memory: ${p.memory_mb}MB
+                            PID: ${p.pid} | CPU: ${p.cpu_percent?.toFixed(1) || 0}% | Memory: ${p.memory_mb?.toFixed(0) || 0}MB
                         </div>
                         <div class="threat-reason">
                             🚨 ${p.detection_reason || 'Suspicious behavior detected'}
@@ -605,6 +780,12 @@
                 `).join('');
             } catch (error) {
                 console.error('Error loading threats:', error);
+                document.getElementById('threatsList').innerHTML = `
+                    <div class="empty-state">
+                        <div class="empty-icon">❌</div>
+                        <div>Error loading threats</div>
+                    </div>
+                `;
             }
         }
 
@@ -632,7 +813,7 @@
                 
                 if (response.ok) {
                     alert(`✅ Process ${name} suspended successfully`);
-                    loadThreats();
+                    showAllProcesses ? loadAllProcesses() : loadThreats();
                 }
             } catch (error) {
                 console.error('Error suspending process:', error);
@@ -663,7 +844,7 @@
                 if (response.ok) {
                     alert(`✅ Process ${pendingAction.name} terminated successfully`);
                     closeModal();
-                    loadThreats();
+                    showAllProcesses ? loadAllProcesses() : loadThreats();
                     loadDashboard();
                 }
             } catch (error) {
@@ -686,7 +867,11 @@
         // Auto-refresh every 10 seconds
         setInterval(() => {
             loadDashboard();
-            loadThreats();
+            if (showAllProcesses) {
+                loadAllProcesses();
+            } else {
+                loadThreats();
+            }
         }, 10000);
     </script>
 </body>
